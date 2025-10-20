@@ -1,0 +1,234 @@
+StarterPlayer
+ └─ StarterCharacterScripts
+     ├─ ParkourMainV4.lua
+     ├─ CameraHandler.lua
+     └─ Animations
+         ├─ Vault
+         ├─ Roll
+         ├─ WallRunLeft
+         ├─ WallRunRight
+         ├─ Climb
+         ├─ Slide
+StarterGui
+ └─ ParkourUI
+     ├─ SlideButton
+     ├─ ViewButton
+-- Camera Handler with Tilt (First/Third Person)
+-- For use with Parkour v4
+
+local cam = workspace.CurrentCamera
+local rs = game:GetService("RunService")
+local rep = game:GetService("ReplicatedStorage")
+local tilt = 0
+local targetTilt = 0
+local tiltSpeed = 6
+local firstPerson = false
+
+-- RemoteEvent to control camera mode and tilt
+local cameraEvent = rep:FindFirstChild("CameraSwitch") or Instance.new("RemoteEvent", rep)
+cameraEvent.Name = "CameraSwitch"
+
+cameraEvent.OnClientEvent:Connect(function(data)
+	if typeof(data) == "string" then
+		firstPerson = (data == "FirstPerson")
+	elseif typeof(data) == "table" and data.tilt then
+		targetTilt = data.tilt
+	end
+end)
+
+rs.RenderStepped:Connect(function(dt)
+	-- smooth tilt interpolation
+	tilt = tilt + (targetTilt - tilt) * math.clamp(dt * tiltSpeed, 0, 1)
+
+	if firstPerson then
+		cam.CameraType = Enum.CameraType.Scriptable
+		local hrp = game.Players.LocalPlayer.Character:WaitForChild("HumanoidRootPart")
+		cam.CFrame = hrp.CFrame * CFrame.new(0, 1.5, 0) * CFrame.Angles(0, 0, math.rad(tilt))
+	else
+		cam.CameraType = Enum.CameraType.Custom
+		if tilt ~= 0 then
+			cam.CFrame = cam.CFrame * CFrame.Angles(0, 0, math.rad(tilt))
+		end
+	end
+end)
+-- Advanced Parkour System v4 (R6)
+-- Camera Tilt + Smooth Animation Blending
+-- Author: Nicolas / ChatGPT
+
+local plr = game.Players.LocalPlayer
+local char = script.Parent
+local hum = char:WaitForChild("Humanoid")
+local hrp = char:WaitForChild("HumanoidRootPart")
+local uis = game:GetService("UserInputService")
+local rs = game:GetService("RunService")
+local ts = game:GetService("TweenService")
+local rep = game:GetService("ReplicatedStorage")
+
+-- CONFIG
+local momentum = 0
+local maxMomentum = 50
+local momentumDecay = 1.1
+local wallRunDuration = 1.4
+local cameraMode = "ThirdPerson"
+local isWallRunning, isClimbing, isSliding, isVaulting = false, false, false, false
+local autoCheckDistance = 5
+local isMobile = uis.TouchEnabled and not uis.KeyboardEnabled
+local uiFolder = (isMobile and plr:WaitForChild("PlayerGui"):WaitForChild("ParkourUI")) or nil
+
+-- HELPER
+local function Raycast(from, dir, dist)
+	local ray = Ray.new(from, dir.Unit * dist)
+	local hit, pos, norm = workspace:FindPartOnRay(ray, char)
+	return hit, pos, norm
+end
+
+-- MOMENTUM LOOP
+rs.Heartbeat:Connect(function(dt)
+	if momentum > 0 then
+		momentum -= momentumDecay * dt
+	end
+	hum.WalkSpeed = 16 + (momentum / 5)
+end)
+
+local function AddMomentum(a)
+	momentum = math.clamp(momentum + a, 0, maxMomentum)
+end
+
+-- 🔹 SMOOTH ANIMATION LOADER
+local activeAnim = nil
+local function PlaySmooth(animName, fadeIn, fadeOut)
+	if activeAnim then
+		activeAnim:Stop(fadeOut or 0.2)
+	end
+	local anim = script.Parent.Animations:FindFirstChild(animName)
+	if not anim then return end
+	local track = hum:LoadAnimation(anim)
+	track:Play(fadeIn or 0.2)
+	activeAnim = track
+	return track
+end
+
+-- 🔹 CAMERA TILT UTILITY
+local function SetCameraTilt(deg)
+	rep.CameraSwitch:Fire({ tilt = deg })
+end
+
+-- 🧱 DIRECTIONAL WALL-RUN
+local function WallRun()
+	if isWallRunning or isVaulting or isClimbing then return end
+
+	local leftHit, _, leftNorm = Raycast(hrp.Position, -hrp.CFrame.RightVector, 3)
+	local rightHit, _, rightNorm = Raycast(hrp.Position, hrp.CFrame.RightVector, 3)
+	local side, normal
+
+	if leftHit then
+		side = "Left"
+		normal = leftNorm
+	elseif rightHit then
+		side = "Right"
+		normal = rightNorm
+	else
+		return
+	end
+
+	isWallRunning = true
+	hum.PlatformStand = true
+	local animName = (side == "Left") and "WallRunLeft" or "WallRunRight"
+	PlaySmooth(animName, 0.2, 0.3)
+
+	-- camera tilt
+	SetCameraTilt((side == "Left") and -15 or 15)
+
+	local start = tick()
+	local conn
+	conn = rs.Heartbeat:Connect(function()
+		local t = tick() - start
+		if t > wallRunDuration or not uis:IsKeyDown(Enum.KeyCode.E) then
+			isWallRunning = false
+			hum.PlatformStand = false
+			SetCameraTilt(0)
+			if activeAnim then activeAnim:Stop(0.3) end
+			conn:Disconnect()
+			return
+		end
+		local forward = hrp.CFrame.LookVector
+		local sideForce = Vector3.new(normal.X, 0, normal.Z).Unit * -10
+		hrp.Velocity = forward * 45 + sideForce + Vector3.new(0, 8, 0)
+	end)
+end
+
+-- 🧩 AUTO OBSTACLE DETECTION (Vault/Climb)
+local function AutoObstacle()
+	if isVaulting or isClimbing then return end
+	local origin = hrp.Position + Vector3.new(0, 2, 0)
+	local hit, pos, norm = Raycast(origin, hrp.CFrame.LookVector, autoCheckDistance)
+	if hit then
+		local topRay = Ray.new(pos + Vector3.new(0, 5, 0), Vector3.new(0, -10, 0))
+		local topHit, topPos = workspace:FindPartOnRay(topRay, char)
+		if topHit then
+			local heightDiff = topPos.Y - hrp.Position.Y
+			if heightDiff < 3 then
+				isVaulting = true
+				PlaySmooth("Vault", 0.2, 0.3)
+				ts:Create(hrp, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+					CFrame = hrp.CFrame + hrp.CFrame.LookVector * 3 + Vector3.new(0, 2, 0)
+				}):Play()
+				task.wait(0.45)
+				isVaulting = false
+			elseif heightDiff >= 3 and heightDiff <= 6 then
+				isClimbing = true
+				PlaySmooth("Climb", 0.2, 0.3)
+				ts:Create(hrp, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+					CFrame = hrp.CFrame + Vector3.new(0, heightDiff + 1, 0)
+				}):Play()
+				task.wait(0.6)
+				isClimbing = false
+			end
+		end
+	end
+end
+
+-- 🧎 SLIDE
+local function Slide()
+	if isSliding or isVaulting or isClimbing then return end
+	isSliding = true
+	local orig = hum.WalkSpeed
+	PlaySmooth("Slide", 0.1, 0.2)
+	hum.WalkSpeed = 40
+	AddMomentum(10)
+	task.wait(0.6)
+	hum.WalkSpeed = orig
+	isSliding = false
+end
+
+-- 🔄 ROLL LANDING
+hum.StateChanged:Connect(function(old, new)
+	if new == Enum.HumanoidStateType.Freefall then return end
+	if old == Enum.HumanoidStateType.Freefall and hrp.Velocity.Y < -50 then
+		PlaySmooth("Roll", 0.1, 0.3)
+		AddMomentum(15)
+	end
+end)
+-- 🎮 CONTROLS: PC
+uis.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == Enum.KeyCode.E then WallRun() end
+	if input.KeyCode == Enum.KeyCode.LeftControl then Slide() end
+	if input.KeyCode == Enum.KeyCode.Space then AutoObstacle() end
+	if input.KeyCode == Enum.KeyCode.V then
+		cameraMode = (cameraMode == "ThirdPerson") and "FirstPerson" or "ThirdPerson"
+		rep.CameraSwitch:Fire(cameraMode)
+	end
+end)
+
+-- 📱 CONTROLS: Mobile
+if isMobile then
+	uiFolder.SlideButton.MouseButton1Down:Connect(Slide)
+	uiFolder.ViewButton.MouseButton1Down:Connect(function()
+		cameraMode = (cameraMode == "ThirdPerson") and "FirstPerson" or "ThirdPerson"
+		rep.CameraSwitch:Fire(cameraMode)
+	end)
+	uis.TouchStarted:Connect(function()
+		AutoObstacle()
+	end)
+end
